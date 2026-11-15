@@ -782,3 +782,88 @@ qstat -u "$USER"
 - [ ] Validate initial production batches before scaling.
 - [ ] Preserve failure logs for targeted retries.
 
+
+---
+
+## Complete Balsam Pilot Submission Examples
+
+The following examples demonstrate the two-step workflow for
+running AskDUNE indexing jobs on Aurora.
+
+Run these commands from the `balsam_aurora` directory with
+the Balsam virtual environment activated.
+
+### 1. DocDB Pilot (250 documents)
+
+**Step 1: Register the indexing job**
+
+```bash
+python scripts/submit_batches.py \
+  --plan plans/docdb_pilot_250.json \
+  --campaign docdb_pilot_250_2026 \
+  --submit
+```
+
+**Step 2: Submit the PBS allocation**
+
+```bash
+balsam queue submit \
+  -n 1 \
+  -t 420 \
+  -q capacity \
+  -A LLM_for_DUNE \
+  -j mpi \
+  -tag campaign=docdb_pilot_250_2026 \
+  --site 798
+```
+
+### 2. Indico Pilot (100 events)
+
+**Step 1: Register the indexing job**
+
+```bash
+python scripts/submit_batches.py \
+  --plan plans/indico_pilot_100.json \
+  --campaign indico_pilot_100_2026 \
+  --submit
+```
+
+**Step 2: Submit the PBS allocation**
+
+```bash
+balsam queue submit \
+  -n 1 \
+  -t 420 \
+  -q capacity \
+  -A LLM_for_DUNE \
+  -j mpi \
+  -tag campaign=indico_pilot_100_2026 \
+  --site 798
+```
+
+### 3. Monitor the Jobs
+
+Check PBS allocations:
+
+```bash
+balsam queue ls
+```
+
+Check indexing jobs:
+
+```bash
+balsam job ls --tag campaign=docdb_pilot_250_2026
+balsam job ls --tag campaign=indico_pilot_100_2026
+```
+
+### 4. Important Scheduling Notes
+
+- Register indexing jobs before submitting PBS allocations.
+- The `--campaign` value must match the allocation's `-tag campaign=...`.
+- Each pilot indexing job requests 360 minutes.
+- The PBS allocation requests 420 minutes to accommodate the indexing job and startup overhead.
+- An allocation that is too short may exit without running its indexing jobs.
+- `PREPROCESSED` means the indexing job is registered but has not started.
+- A PBS allocation being `finished` does not necessarily mean the indexing job completed successfully.
+- Check existing jobs and allocations before submitting again to avoid duplicates.
+- The site ID `798` is specific to the current AskDUNE Aurora Balsam site.

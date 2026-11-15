@@ -20,6 +20,7 @@ p.add_argument(
     type=Path,
     default=Path("/flare/LLM_for_DUNE/users/aleena/askdune/production"),
 )
+p.add_argument("--campaign")
 a = p.parse_args()
 
 plan = json.loads(a.plan.read_text())
@@ -33,7 +34,7 @@ if any(item["source"] != source for item in plan):
     p.error("Mixed sources in plan")
 
 app = {"docdb": 3017, "indico": 3018}[source]
-campaign = f"{source}_full_2026"
+campaign = a.campaign or f"{source}_full_2026"
 root = a.output_root / campaign
 workers = 8 if source == "docdb" else 4
 max_pending = 16 if source == "docdb" else 8
