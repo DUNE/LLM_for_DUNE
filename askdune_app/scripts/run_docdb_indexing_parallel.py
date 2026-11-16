@@ -65,9 +65,10 @@ def validate_path(path):
             raise RuntimeError(f"Protected database path: {target}")
 
     if target.exists() and any(target.iterdir()):
-        raise RuntimeError(
-            f"Experimental database is not empty: {target}"
-        )
+        if not (target / "chroma.sqlite3").is_file():
+            raise RuntimeError(
+                f"Nonempty directory is not a ChromaDB database: {target}"
+            )
 
     return target
 

@@ -54,7 +54,8 @@ def guarded_experiment_path(raw_path):
         if path == root or path in root.parents or root in path.parents:
             raise RuntimeError(f"Refusing path overlapping protected database: {path} / {root}")
     if path.exists() and any(path.iterdir()):
-        raise RuntimeError(f"Experimental database must be empty: {path}")
+        if not (path / "chroma.sqlite3").is_file():
+            raise RuntimeError(f"Nonempty directory is not a ChromaDB database: {path}")
     path.mkdir(parents=True, exist_ok=True)
     return path
 
