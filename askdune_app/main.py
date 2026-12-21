@@ -3,6 +3,8 @@
 DUNE-GPT: A RAG-based LLM application for DUNE scientific documentation
 """
 import fastapi
+import os
+import anyio
 from fastapi import FastAPI, Request, Form, HTTPException, Depends, status
 from fastapi.responses import StreamingResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -28,6 +30,11 @@ from src.auth.fermilab_auth import fermilab_auth
 from src.utils.logger import get_logger
 from src.retrieval.backend_config import get_retrieval_config
 from src.retrieval.unified_backend import UnifiedRetrievalBackend
+from src.retrieval.metadata_lookup import MetadataLookup
+from src.retrieval.metadata_answer import (
+    format_metadata_answer,
+    stream_metadata_answer,
+)
 print("ALL IMPORTS IMPORTED")
 logger = get_logger(__name__)
 
@@ -35,10 +42,13 @@ logger = get_logger(__name__)
 llm_client = None  # FermilabAPIClient or ArgoAPIClient
 retrieval_backend = None  # Unified parent-child retrieval backend
 
+metadata_lookup = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifecycle"""
-    global llm_client, retrieval_backend
+    global llm_client, retrieval_backend, metadata_lookup
 
     # Startup
     logger.info("Starting DUNE-GPT application")
@@ -51,6 +61,22 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing unified parent-child retrieval")
     retrieval_backend = UnifiedRetrievalBackend(index_path)
 
+    metadata_lookup = None
+
+    if retrieval_backend.persistent_metadata is not None:
+        metadata_start = perf_counter()
+
+        metadata_lookup = MetadataLookup(
+            retrieval_backend.persistent_metadata.index_path,
+            quarantined=retrieval_backend.quarantined_attachments,
+        )
+
+        logger.info(
+            "Metadata registry initialized: %d names in %.3f seconds",
+            len(metadata_lookup.display_names),
+            perf_counter() - metadata_start,
+        )
+
     if LLM_PROVIDER == "argo":
         logger.info("Using Argo API client (LLM_PROVIDER=argo)")
         if not ARGO_API_USERNAME or not ARGO_API_KEY:
@@ -60,12 +86,22 @@ async def lifespan(app: FastAPI):
         logger.info("Using Fermilab API client (LLM_PROVIDER=fermilab)")
         llm_client = FermilabAPIClient()
 
-    # Report unified retrieval index statistics.
-    logger.info(
-        "Unified index loaded: %d DocDB children, %d Indico children",
-        retrieval_backend.docdb.count(),
-        retrieval_backend.indico.count(),
-    )
+    # Report retrieval statistics without scanning full collections.
+    if retrieval_backend.full_scale:
+        state = retrieval_backend.retrieval_state
+
+        logger.info(
+            "Full-scale index loaded: %d active DocDB children, "
+            "%d eligible Indico children",
+            state.docdb_active_child_count,
+            state.indico_eligible_child_count,
+        )
+    else:
+        logger.info(
+            "Unified index loaded: %d DocDB children, %d Indico children",
+            retrieval_backend.docdb.count(),
+            retrieval_backend.indico.count(),
+        )
 
     yield
 
@@ -161,22 +197,189 @@ if ENABLE_AUTHENTICATION:
         fermilab_auth.logout_user(request)
         return RedirectResponse(url="/")
 
+def get_metadata_result(question):
+    if metadata_lookup is None:
+        return None
+
+    start = perf_counter()
+    result = metadata_lookup.lookup(question)
+
+    if result is not None:
+        logger.info(
+            "AskDUNE mode=metadata records=%d elapsed=%.3f seconds",
+            len(result["records"]),
+            perf_counter() - start,
+        )
+
+    return result
+
+
+def get_answer_stream(
+    question, context, references, metadata_result=None
+):
+    if metadata_result is not None:
+        return stream_metadata_answer(metadata_result)
+
+    return llm_client.chat_completion(
+        question,
+        context,
+        links=references,
+    )
+
+
 def search_documents(
     question: str,
     *,
     top_k: int = DEFAULT_TOP_K,
     k_embeddings: int = K_DOCS,
+    diagnostics: Optional[Dict[str, Any]] = None,
 ) -> tuple[list[str], list[str]]:
     """Search using unified parent-child retrieval."""
 
     if retrieval_backend is None:
         raise RuntimeError("Unified retrieval backend is not initialized")
 
+    if metadata_lookup is not None:
+        intent = metadata_lookup.interpret(question)
+
+        if intent["mode"] == "hybrid":
+            start = perf_counter()
+
+            indico = metadata_lookup.hybrid_candidates(
+                question
+            )
+
+            docdb = metadata_lookup.hybrid_docdb_candidates(
+                question
+            )
+
+            hybrid_metadata = {
+                "person": intent["person"],
+                "intent": intent,
+                "indico": list(
+                    indico["attachments"].values()
+                ),
+                "docdb": list(
+                    docdb["attachments"].values()
+                ),
+            }
+
+            logger.info(
+                "AskDUNE mode=hybrid "
+                "docdb_attachments=%d "
+                "indico_attachments=%d "
+                "metadata_elapsed=%.3f seconds",
+                len(hybrid_metadata["docdb"]),
+                len(hybrid_metadata["indico"]),
+                perf_counter() - start,
+            )
+
+            return retrieval_backend.search(
+                question,
+                top_k=top_k,
+                k_embeddings=k_embeddings,
+                max_references=3,
+                diagnostics=diagnostics,
+                hybrid_metadata=hybrid_metadata,
+            )
+
     return retrieval_backend.search(
         question,
         top_k=top_k,
         k_embeddings=k_embeddings,
+        diagnostics=diagnostics,
     )
+
+
+# Bounded non-blocking retrieval execution.
+MAX_CONCURRENT_RETRIEVALS = int(
+    os.getenv("MAX_CONCURRENT_RETRIEVALS", "1")
+)
+
+if MAX_CONCURRENT_RETRIEVALS < 1:
+    raise ValueError(
+        "MAX_CONCURRENT_RETRIEVALS must be >= 1"
+    )
+
+_retrieval_limiter = None
+_metadata_limiter = None
+
+
+def get_retrieval_limiter():
+    global _retrieval_limiter
+
+    if _retrieval_limiter is None:
+        _retrieval_limiter = anyio.CapacityLimiter(
+            MAX_CONCURRENT_RETRIEVALS
+        )
+
+    return _retrieval_limiter
+
+
+def get_metadata_limiter():
+    global _metadata_limiter
+
+    if _metadata_limiter is None:
+        _metadata_limiter = anyio.CapacityLimiter(2)
+
+    return _metadata_limiter
+
+
+async def get_metadata_result_async(question):
+    """Execute lightweight metadata lookup independently."""
+
+    return await anyio.to_thread.run_sync(
+        get_metadata_result,
+        question,
+        limiter=get_metadata_limiter(),
+    )
+
+
+async def search_documents_async(question, **kwargs):
+    """Execute document retrieval outside the event loop."""
+
+    submitted = perf_counter()
+
+    def execute():
+        started = perf_counter()
+
+        logger.info(
+            "AskDUNE retrieval_worker "
+            "queue_seconds=%.3f",
+            started - submitted,
+        )
+
+        try:
+            return search_documents(
+                question,
+                **kwargs,
+            )
+        finally:
+            logger.info(
+                "AskDUNE retrieval_worker "
+                "execution_seconds=%.3f",
+                perf_counter() - started,
+            )
+
+    return await anyio.to_thread.run_sync(
+        execute,
+        limiter=get_retrieval_limiter(),
+    )
+
+
+def collect_llm_answer(question, context):
+    """Collect a synchronous LLM stream in a worker thread."""
+
+    answer_chunks = llm_client.chat_completion(
+        question,
+        context,
+    )
+
+    return "".join(
+        chunk for chunk in answer_chunks
+        if not chunk.startswith("STATUS:")
+    )
+
 
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request, user: Optional[Dict[str, Any]] = Depends(require_auth_if_enabled)):
@@ -215,9 +418,20 @@ async def form_post(
         logger.info("AskDUNE question received")
 
         # Retrieve DUNE documents only when explicitly requested.
-        if search_docs:
+        metadata_result = (
+            await get_metadata_result_async(question)
+            if search_docs else None
+        )
+
+        if metadata_result is not None:
+            context = ""
+            display_references = list(
+                dict.fromkeys(metadata_result["references"])
+            )[:3]
+
+        elif search_docs:
             retrieval_start = perf_counter()
-            context_snippets, references = search_documents(
+            context_snippets, references = await search_documents_async(
                 question,
                 k_embeddings=K_DOCS,
                 top_k=DEFAULT_TOP_K
@@ -241,11 +455,7 @@ async def form_post(
         # Get answer from Fermilab API.
         if not WEB_FEEDBACK_ENABLED:
             return StreamingResponse(
-                llm_client.chat_completion(
-                    question,
-                    context,
-                    links=display_references
-                ),
+                get_answer_stream(question, context, display_references, metadata_result),
                 media_type="text/html"
             )
 
@@ -266,11 +476,7 @@ async def form_post(
             answer_chunks = []
 
             try:
-                for chunk in llm_client.chat_completion(
-                question,
-                context,
-                links=display_references
-                ):
+                for chunk in get_answer_stream(question, context, display_references, metadata_result):
                     if (
                         chunk
                         and not chunk.startswith("STATUS:")
@@ -302,32 +508,105 @@ async def form_post(
 
 @app.get("/api/search")
 async def api_search(
+    request: Request,
     q: str,
     top_k: int = DEFAULT_TOP_K,
+    diagnostics: bool = False,
+    candidate_count: Optional[int] = None,
     user: Optional[Dict[str, Any]] = Depends(require_auth_if_enabled)
 ):
     """API endpoint for search queries"""
+
+    if candidate_count is not None and not diagnostics:
+        raise HTTPException(
+            status_code=403,
+            detail="Candidate override requires diagnostics"
+        )
+
+    if diagnostics:
+        enabled = (
+            os.getenv("ASKDUNE_ENABLE_DIAGNOSTICS", "false")
+            .strip().lower() == "true"
+        )
+
+        local_request = (
+            request.client is not None
+            and request.client.host in ("127.0.0.1", "::1")
+        )
+
+        if not enabled or not local_request:
+            raise HTTPException(
+                status_code=403,
+                detail="Diagnostics are disabled"
+            )
+
+    effective_k = K_DOCS
+
+    if candidate_count is not None:
+        if candidate_count not in (2, 5, 10, 15, 20, 30):
+            raise HTTPException(
+                status_code=400,
+                detail="Allowed candidate counts: 2, 5, 10, 15, 20, 30"
+            )
+        effective_k = candidate_count
+
     try:
         if not q.strip():
             raise HTTPException(status_code=400, detail="Question cannot be empty")
 
         # Search vector index
-        context_snippets, references = search_documents(q, top_k=top_k)
-        context = "\n\n".join(context_snippets)
+        metadata_result = await get_metadata_result_async(q)
 
-        # Consume streaming generator into a string
-        answer_chunks = llm_client.chat_completion(q, context)
-        answer = "".join(
-            chunk for chunk in answer_chunks
-            if not chunk.startswith("STATUS:")
+        if metadata_result is not None:
+            return {
+                "question": q,
+                "answer": format_metadata_answer(metadata_result),
+                "references": metadata_result["references"][:3],
+                "context_snippets": 0,
+            }
+
+        retrieval_diagnostics = {} if diagnostics else None
+        retrieval_start = perf_counter()
+
+        context_snippets, references = await search_documents_async(
+            q,
+            top_k=top_k,
+            k_embeddings=effective_k,
+            diagnostics=retrieval_diagnostics,
         )
 
-        return {
+        retrieval_seconds = perf_counter() - retrieval_start
+        context = "\n\n".join(context_snippets)
+        generation_start = perf_counter()
+
+        # Consume streaming generator into a string
+        answer = await anyio.to_thread.run_sync(
+            collect_llm_answer,
+            q,
+            context,
+        )
+
+        generation_seconds = perf_counter() - generation_start
+
+        response = {
             "question": q,
             "answer": answer,
             "references": references,
             "context_snippets": len(context_snippets),
         }
+
+        if diagnostics:
+            response["diagnostics"] = {
+                "retrieval": retrieval_diagnostics,
+                "llm_context": context,
+                "context_words": len(context.split()),
+                "retrieval_seconds": retrieval_seconds,
+                "generation_seconds": generation_seconds,
+                "candidate_count": effective_k,
+                "top_k": top_k,
+            }
+
+        return response
 
     except Exception as e:
         logger.error(f"API error: {e}")
@@ -339,8 +618,13 @@ def get_retrieval_stats() -> dict:
     if retrieval_backend is None:
         raise RuntimeError("Unified retrieval backend is not initialized")
 
-    docdb_count = retrieval_backend.docdb.count()
-    indico_count = retrieval_backend.indico.count()
+    if retrieval_backend.full_scale:
+        state = retrieval_backend.retrieval_state
+        docdb_count = state.docdb_active_child_count
+        indico_count = state.indico_eligible_child_count
+    else:
+        docdb_count = retrieval_backend.docdb.count()
+        indico_count = retrieval_backend.indico.count()
 
     return {
         "backend": "unified",
@@ -351,24 +635,27 @@ def get_retrieval_stats() -> dict:
 
 @app.get("/api/health")
 async def health_check():
-    """Health check endpoint"""
-    try:
-        stats = get_retrieval_stats()
-        api_healthy = llm_client.health_check()
+    """Lightweight application readiness check."""
 
-        return {
-            "status": "healthy" if api_healthy else "degraded",
-            "db_index": stats,
-            "llm_provider": LLM_PROVIDER,
-            "llm_api": "available" if api_healthy else "unavailable",
-        }
+    ready = (
+        retrieval_backend is not None
+        and llm_client is not None
+    )
 
-    except Exception as e:
-        logger.error(f"Health check error: {e}")
+    if not ready:
         return JSONResponse(
-            status_code=500,
-            content={"status": "unhealthy", "error": str(e)}
+            status_code=503,
+            content={"status": "not_ready"},
         )
+
+    return {
+        "status": "healthy",
+        "retrieval_initialized": True,
+        "llm_provider": LLM_PROVIDER,
+        "llm_client_initialized": True,
+        "llm_api": "not_checked",
+    }
+
 
 @app.get("/api/stats")
 async def get_stats(

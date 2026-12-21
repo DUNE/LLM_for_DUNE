@@ -137,3 +137,34 @@ Use the following sequence when developing or updating the unified index:
 6. Expand the indexing scope only after the initial results are validated.
 
 The current production AskDUNE service and its database must remain unchanged until an explicitly planned migration.
+
+
+## Parallel DocDB indexing
+
+The repository also provides `run_docdb_indexing_parallel.py`.
+
+Inspect its supported options before running an indexing job.
+
+## Source-specific OCR configuration
+
+- DocDB: `DISABLE_OCR=true`
+- Indico: `DISABLE_OCR=false`
+
+Configure OCR independently for each indexing job.
+
+## Full-scale index maintenance
+
+Full-scale serving requires coordinated semantic, BM25,
+metadata, version-manifest and quarantine artifacts.
+
+Updating ChromaDB alone does not complete a full-scale update.
+
+Automated incremental indexing and coordinated artifact
+publication require separate implementation and validation.
+
+## Feedback synchronization
+
+    python scripts/sync_feedback_to_sheets.py
+
+Run synchronization from the configured application environment.
+Protect credentials and operational logs.

@@ -19,7 +19,7 @@ The default models are:
 | Embeddings | `EMBEDDING_MODEL` | `intfloat/e5-small-v2` |
 | Reranking | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | Serving index | `PROD_DB_PATH` | Required |
-| Embedding candidates | `K_DOCS` | `30` |
+| Embedding candidates | `K_DOCS` | `10` (validated full-scale setting) |
 
 The embedding model used for retrieval must be compatible with the model used to generate the stored embeddings.
 
@@ -57,7 +57,7 @@ The primary interface is:
 UnifiedRetrievalBackend.search(
     question,
     top_k=5,
-    k_embeddings=30,
+    k_embeddings=10,
     **filters
 )
 ```
@@ -94,8 +94,52 @@ The serving backend does not create or populate these collections on startup. Th
 
 `INDEXING_DB_PATH` points to a separate development or indexing database. The unified indexing scripts refuse to write to the configured serving index.
 
-The existing live AskDUNE production service still uses its legacy database. The new unified serving index must remain separate until it has been sufficiently populated, tested, and deliberately approved for migration.
+Serving indexes must remain separate from indexing destinations. Promote validated snapshots through a controlled deployment.
 
 Do not replace the live production index or restart the production service as part of development testing.
 
-The unified backend has passed limited development retrieval smoke tests. Full-scale indexing, container deployment, and production migration remain to be validated.
+The full-scale backend has undergone functional, retrieval-quality and concurrent-request validation in an isolated development environment. Container deployment and production migration require separate validation.
+
+
+## Full-scale retrieval
+
+With `ASKDUNE_FULL_SCALE=true`, separate DocDB and Indico
+semantic and persistent keyword indexes are used together
+with persistent metadata and quarantine information.
+
+### Storage configuration
+
+- `DOCDB_INDEX_PATH`
+- `INDICO_INDEX_PATH`
+- `DOCDB_BM25_INDEX_PATH`
+- `INDICO_BM25_INDEX_PATH`
+- `METADATA_INDEX_PATH`
+- `INDICO_QUARANTINE_PATH`
+
+These artifacts must correspond to a compatible corpus snapshot.
+
+### Implementation modules
+
+| Module | Responsibility |
+| --- | --- |
+| `compact_bm25.py` | Compact BM25 representation |
+| `compact_bm25_reader.py` | Compact index reading |
+| `persistent_bm25.py` | Persistent BM25 retrieval |
+| `persistent_keyword_search.py` | Keyword search integration |
+| `persistent_metadata.py` | Persistent metadata access |
+| `persistent_metadata_search.py` | Metadata search |
+| `metadata_index_builder.py` | Metadata index construction |
+| `metadata_index_reader.py` | Metadata index reading |
+| `metadata_answer.py` | Metadata-aware answers |
+| `persistent_parent_reconstruction.py` | Parent reconstruction |
+| `retrieval_state.py` | Retrieval state and cached statistics |
+
+### Concurrency
+
+`MAX_CONCURRENT_RETRIEVALS` limits concurrent retrieval operations.
+
+The validated setting is three retrieval operations within
+one application process.
+
+Shared embedding and reranking models use synchronization
+to protect concurrent inference.

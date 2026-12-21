@@ -12,8 +12,9 @@ from src.retrieval.metadata_filters import matches_metadata
 class IndicoBM25Cache:
     """Thread-safe, reusable BM25 index for completed Indico children."""
 
-    def __init__(self):
+    def __init__(self, *, fixed_snapshot: bool = False):
         self._lock = RLock()
+        self._fixed_snapshot = fixed_snapshot
         self._signature = None
         self._records = []
         self._bm25 = None
@@ -24,7 +25,11 @@ class IndicoBM25Cache:
             self._signature = None
 
     def _refresh(self, child_collection):
-        signature = child_collection.count()
+        signature = (
+            "fixed_snapshot"
+            if self._fixed_snapshot
+            else child_collection.count()
+        )
 
         if signature == self._signature:
             return
@@ -72,6 +77,7 @@ class IndicoBM25Cache:
         title: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        quarantined_attachments: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         """Rank eligible Indico child chunks using BM25."""
 
@@ -99,6 +105,9 @@ class IndicoBM25Cache:
                     break
 
                 record = self._records[index]
+
+                if str(record.get("attachment_id", "")) in quarantined_attachments:
+                    continue
 
                 if not matches_metadata(
                     record,
@@ -135,6 +144,7 @@ def search_indico_children_bm25(
     date_from: str | None = None,
     date_to: str | None = None,
     cache: IndicoBM25Cache | None = None,
+    quarantined_attachments: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Convenience wrapper for cached Indico keyword retrieval."""
 
@@ -148,4 +158,5 @@ def search_indico_children_bm25(
         title=title,
         date_from=date_from,
         date_to=date_to,
+        quarantined_attachments=quarantined_attachments,
     )

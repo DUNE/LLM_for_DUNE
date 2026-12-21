@@ -24,3 +24,42 @@ data/
 
 # Google Sheets
 creds.json
+
+# Development backups and temporary files
+*.bak
+*.bak.*
+*.backup
+*.orig
+*.tmp
+*.before_*
+*.before-*
+*~
+
+# Python testing and development caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime logs
+*.log
+logs/
+
+# Local secrets and credentials
+.env.*
+!.env.example
+credentials/
+secrets/
+*.pem
+*.key
+*.p12
+
+# AskDUNE local research and benchmarking artifacts
+/askdune_app/benchmarking/
+/release_archives/
+
+# Local database files
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

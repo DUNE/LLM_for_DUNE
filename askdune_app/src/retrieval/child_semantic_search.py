@@ -1,6 +1,7 @@
 """Semantic retrieval over active DocDB child chunks."""
 
 from typing import Any
+from src.retrieval.retrieval_state import RetrievalState
 
 from src.indexing.docdb_versioned_store import get_all_active_versions
 
@@ -12,6 +13,7 @@ def search_docdb_children(
     *,
     candidate_count: int = 30,
     embedder: Any = None,
+    retrieval_state: RetrievalState | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve semantic child candidates belonging to active versions."""
 
@@ -21,12 +23,20 @@ def search_docdb_children(
     if candidate_count <= 0:
         raise ValueError("candidate_count must be positive")
 
-    active_versions = get_all_active_versions(manifest_collection)
+    active_versions = (
+        retrieval_state.active_versions
+        if retrieval_state is not None
+        else get_all_active_versions(manifest_collection)
+    )
 
     if not active_versions:
         return []
 
-    total_children = child_collection.count()
+    total_children = (
+        retrieval_state.docdb_child_count
+        if retrieval_state is not None
+        else child_collection.count()
+    )
 
     if total_children == 0:
         return []

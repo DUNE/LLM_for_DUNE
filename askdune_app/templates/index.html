@@ -615,8 +615,128 @@
     </main>
 
 
+    <!-- HTML sanitizer -->
+    <script src="/static/vendor/dompurify-3.5.2.min.js"></script>
+
     <!-- Markdown renderer -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <!-- Mathematical equation rendering -->
+    <script>
+        window.MathJax = {
+            loader: {
+                load: ['ui/safe']
+            },
+            tex: {
+                inlineMath: [['\\(', '\\)'], ['$', '$']],
+                displayMath: [['\\[', '\\]'], ['$$', '$$']],
+                processEscapes: true
+            },
+            startup: {
+                typeset: false
+            },
+            options: {
+                safeOptions: {
+                    allow: {
+                        URLs: 'none',
+                        classes: 'none',
+                        cssIDs: 'none',
+                        styles: 'none'
+                    }
+                },
+                skipHtmlTags: [
+                    'script', 'noscript', 'style',
+                    'textarea', 'pre', 'code'
+                ]
+            }
+        };
+    </script>
+
+    <script defer
+        src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js">
+    </script>
+
+    <script>
+        // Preserve LaTeX during Markdown parsing.
+        function escapeMathHTML(value) {
+            return value
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        marked.use({
+            extensions: [{
+                name: 'latexMath',
+                level: 'inline',
+
+                start(src) {
+                    const match = src.match(/\\\(|\\\[|\$\$|\$/);
+                    return match ? match.index : undefined;
+                },
+
+                tokenizer(src) {
+                    const match = src.match(
+                        /^(?:\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$\$[\s\S]+?\$\$|\$(?!\$)[^\n$]+?\$)/
+                    );
+
+                    if (match) {
+                        return {
+                            type: 'latexMath',
+                            raw: match[0],
+                            text: match[0]
+                        };
+                    }
+                },
+
+                renderer(token) {
+                    return '<span class="latex-math">' +
+                        escapeMathHTML(token.text) +
+                        '</span>';
+                }
+            }]
+        });
+
+        function renderSafeMarkdown(element, markdownText) {
+
+            if (!window.DOMPurify || !window.marked) {
+                element.textContent = markdownText;
+                return;
+            }
+
+            try {
+                element.innerHTML = DOMPurify.sanitize(
+                    marked.parse(markdownText),
+                    {
+                        USE_PROFILES: { html: true },
+                        FORBID_TAGS: [
+                            "style", "img", "form",
+                            "input", "button", "iframe"
+                        ],
+                        FORBID_ATTR: ["style"]
+                    }
+                );
+            } catch (error) {
+                console.warn("Markdown rendering failed:", error);
+                element.textContent = markdownText;
+            }
+        }
+
+        async function renderMath(element) {
+            try {
+                if (window.MathJax &&
+                    window.MathJax.startup &&
+                    window.MathJax.startup.promise) {
+
+                    await window.MathJax.startup.promise;
+                    await window.MathJax.typesetPromise([element]);
+                }
+            } catch (error) {
+                console.warn("MathJax rendering failed:", error);
+            }
+        }
+    </script>
+
 
 
     <script>
@@ -794,7 +914,7 @@
                         : output;
 
                     if (answerText.trim()) {
-                        aiDiv.innerHTML = marked.parse(answerText);
+                        renderSafeMarkdown(aiDiv, answerText);
                     }
                 }
 
@@ -810,7 +930,8 @@
                         ? output.substring(0, splitIndex)
                         : output;
 
-                    aiDiv.innerHTML = marked.parse(answerText);
+                    renderSafeMarkdown(aiDiv, answerText);
+                    await renderMath(aiDiv);
 
                     if (splitIndex >= 0) {
 
@@ -1128,8 +1249,30 @@
 
             try {
 
-                const url =
-                    source.url || source;
+                const rawUrl =
+                    typeof source === "string"
+                        ? source
+                        : source?.url;
+
+                if (typeof rawUrl !== "string") {
+                    return;
+                }
+
+                let parsedUrl;
+
+                try {
+                    parsedUrl = new URL(rawUrl);
+                } catch {
+                    console.warn("Blocked malformed source URL");
+                    return;
+                }
+
+                if (!["https:", "http:"].includes(parsedUrl.protocol)) {
+                    console.warn("Blocked unsafe source URL");
+                    return;
+                }
+
+                const url = parsedUrl.href;
 
 
                 const listItem =

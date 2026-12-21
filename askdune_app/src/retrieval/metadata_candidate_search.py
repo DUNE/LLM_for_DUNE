@@ -1,6 +1,7 @@
 """Retrieve metadata-matching children directly from experimental collections."""
 
 from typing import Any
+from src.retrieval.retrieval_state import RetrievalState
 
 from src.indexing.docdb_versioned_store import get_all_active_versions
 from src.retrieval.metadata_filters import matches_metadata
@@ -16,6 +17,7 @@ def search_metadata_children(
     date_from: str | None = None,
     date_to: str | None = None,
     batch_size: int = 500,
+    retrieval_state: RetrievalState | None = None,
 ) -> list[dict[str, Any]]:
     """Find all matching children without depending on semantic relevance."""
 
@@ -31,9 +33,12 @@ def search_metadata_children(
         return []
 
     if source == "docdb":
-        if manifest_collection is None:
-            raise ValueError("DocDB requires an active-version manifest")
-        active_versions = get_all_active_versions(manifest_collection)
+        if retrieval_state is not None:
+            active_versions = retrieval_state.active_versions
+        else:
+            if manifest_collection is None:
+                raise ValueError("DocDB requires an active-version manifest")
+            active_versions = get_all_active_versions(manifest_collection)
     else:
         active_versions = {}
 

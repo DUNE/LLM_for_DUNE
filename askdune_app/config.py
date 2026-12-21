@@ -14,8 +14,6 @@ ARGO_API_URL = os.getenv("ARGO_API_URL", "https://apps.inside.anl.gov/argoapi/ap
 FERMILAB_BASE_URL = os.getenv("FERMILAB_BASE_URL")
 FERMILAB_API_KEY = os.getenv("FERMILAB_API_URL", "EMPTY")
 
-QA_PATH = './benchmarking/QuestionAnswer/QA.csv'
-#'./benchmarking/QuestionAnswer/Cleaned_questions2.csv'
 
 # Production database — used by the AskDUNE web server
 PROD_DB_PATH = os.getenv("PROD_DB_PATH") or os.getenv("DB_PATH")

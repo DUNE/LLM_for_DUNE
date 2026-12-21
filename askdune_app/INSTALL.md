@@ -1,179 +1,158 @@
-# AskDUNE installation and configuration
-
-This guide describes installing and configuring the AskDUNE FastAPI web application with unified parent-child retrieval across DUNE DocDB and Indico.
-
-These instructions are intended for development and validation. The existing production AskDUNE service and its legacy ChromaDB database must remain unchanged until a separately planned migration.
+# AskDUNE Installation and Configuration
 
 ## Prerequisites
 
-- Python 3.11 and access to the AskDUNE repository.
-- Network access and credentials for DUNE DocDB and Indico when indexing those sources.
-- Credentials for either Argonne Argo or the Fermilab LLM API.
-- Fermilab SSO application settings when authentication is enabled.
-- Sufficient disk space for model caches and separate ChromaDB indexing and serving databases.
-- A populated unified ChromaDB index for running retrieval.
+- Python 3.11.
+- uv or an equivalent environment manager.
+- Authorized access to the selected LLM provider.
+- DUNE DocDB and Indico access for indexing.
+- Compatible populated retrieval indexes.
+- Sufficient storage and memory for indexes and models.
 
 ## Installation
 
-Clone the repository and create a Python virtual environment:
+For a new development environment:
 
-```bash
-git clone https://github.com/DUNE/LLM_for_DUNE.git
-cd LLM_for_DUNE/askdune_app
+    cd askdune_app
+    uv sync --locked --extra dev
+    source .venv/bin/activate
+    cp env.example .env
+    chmod 600 .env
 
-python3.11 -m venv .venv
-source .venv/bin/activate
+Alternatively, install dependencies using `requirements.txt`
+in a dedicated virtual environment.
 
-python -m pip install -r requirements.txt
-cp env.example .env
-```
+Development dependencies are listed in `requirements-dev.txt`.
 
-If `uv` is available, the following is an alternative dependency installation command:
-
-```bash
-uv pip install --python .venv/bin/python -r requirements.txt
-```
-
-On quota-limited systems, configure `HF_HOME`, `TORCH_HOME`, `PIP_CACHE_DIR`, and `XDG_CACHE_HOME` to use a filesystem with sufficient space.
+Do not synchronize an environment used by a running production
+service without an approved maintenance procedure.
 
 ## Environment configuration
 
-Edit `.env` for your environment. Never commit this file to Git.
+Configure `.env` using `env.example` as the template.
 
-The provided `env.example` contains placeholders, not valid credentials or ready-to-use database paths.
+    source .env
 
-### LLM and authentication
+The environment file supports Bash exports and python-dotenv.
+Never commit a populated `.env` file.
 
-| Variable | Purpose |
-| --- | --- |
-| `LLM_PROVIDER` | `argo` or `fermilab` |
-| `LLM_MODEL` | Model selected for the configured provider |
-| `ARGO_API_USERNAME`, `ARGO_API_KEY`, `ARGO_API_URL` | Argonne Argo configuration |
-| `DUNE_DOCDB_USERNAME`, `DUNE_DOCDB_PASSWORD`, `DUNE_DOCDB_API_KEY` | DocDB access as required by extraction |
-| `DUNE_INDICO_ACCESS_KEY`, `INDICO_API_TOKEN` | Indico access as required by extraction |
-| `ENABLE_AUTHENTICATION` | Enables Fermilab SSO when `true` |
-| `FERMILAB_CLIENT_ID`, `FERMILAB_CLIENT_SECRET` | Fermilab SSO client configuration |
-| `FERMILAB_SESSION_SECRET`, `FERMILAB_REDIRECT_URI` | Session and callback configuration |
-
-The separate Indico authentication utilities may use `FERMI_SSO_USERNAME` and `FERMI_SSO_PASSWORD` for automated cookie acquisition. These are not substitutes for the web application's OIDC client settings.
-
-### Unified retrieval configuration
-
-The FastAPI application uses the unified parent-child retrieval backend exclusively.
+## Full-scale retrieval
 
 | Variable | Purpose |
 | --- | --- |
-| `PROD_DB_PATH` | Existing unified ChromaDB index used for serving queries |
-| `INDEXING_DB_PATH` | Separate ChromaDB directory used for indexing |
-| `EMBEDDING_MODEL` | Embedding model used for indexing and retrieval |
-| `RERANKER_MODEL` | Cross-encoder reranking model |
-| `K_DOCS` | Number of embedding candidates considered before reranking |
-| `DEFAULT_TOP_K` | Default number of retrieved contexts |
-| `HOST`, `PORT`, `DEBUG`, `LOG_LEVEL` | Web server and logging configuration |
+| `ASKDUNE_FULL_SCALE` | Enable full-scale retrieval |
+| `DOCDB_INDEX_PATH` | DocDB ChromaDB index |
+| `INDICO_INDEX_PATH` | Indico ChromaDB index |
+| `DOCDB_BM25_INDEX_PATH` | DocDB keyword index |
+| `INDICO_BM25_INDEX_PATH` | Indico keyword index |
+| `METADATA_INDEX_PATH` | SQLite metadata database |
+| `INDICO_QUARANTINE_PATH` | Indico quarantine information |
+| `DOCDB_MANIFEST_COLLECTION` | Active DocDB version manifest |
+| `EMBEDDING_MODEL` | Compatible embedding model |
+| `RERANKER_MODEL` | Cross-encoder reranker |
 
-Example:
+All serving artifacts must exist and correspond to a
+compatible, validated corpus snapshot.
 
-```dotenv
-PROD_DB_PATH=/path/to/validated/unified/index
-INDEXING_DB_PATH=/path/to/separate/indexing
+The application does not build missing full-scale indexes
+during startup.
 
-EMBEDDING_MODEL=intfloat/e5-small-v2
-RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+## Validated retrieval parameters
 
-K_DOCS=30
-DEFAULT_TOP_K=3
-```
+    export ASKDUNE_FULL_SCALE=true
+    export K_DOCS=10
+    export DEFAULT_TOP_K=5
+    export METADATA_CANDIDATE_COUNT=10
+    export MAX_CONCURRENT_RETRIEVALS=3
+    export ASKDUNE_ENABLE_DIAGNOSTICS=false
 
-The serving index must contain embeddings compatible with the configured embedding model.
+## Index separation
 
-`PROD_DB_PATH` must reference an existing unified ChromaDB directory. The retrieval backend does not create or populate missing collections at application startup.
+`PROD_DB_PATH` identifies the unified serving index when
+full-scale retrieval is disabled.
 
-`INDEXING_DB_PATH` must be a different directory. The indexing scripts reject a destination matching the configured serving path.
+`INDEXING_DB_PATH` identifies a separate indexing destination.
 
-**Do not point `PROD_DB_PATH` to the existing legacy production index.** The new unified index must be populated and validated separately.
+Never write indexing output into active serving indexes.
 
-## Local development
+## LLM configuration
 
-Run the FastAPI application on a private development port with loopback binding:
+Configure `LLM_PROVIDER`, `LLM_MODEL`, `LLM_TEMPERATURE`
+and `LLM_TOP_P`.
 
-```bash
-ENABLE_AUTHENTICATION=false PYTHONPATH=. \
-  python -m uvicorn main:app --host 127.0.0.1 --port 8001
-```
+Provide the appropriate endpoint and credentials for the
+selected Fermilab or Argonne service.
 
-Open `http://127.0.0.1:8001/` from the development host.
+## Authentication
 
-For remote development, establish an SSH tunnel from your workstation:
+Application-managed Fermilab authentication uses:
 
-```bash
-ssh -N -L 8001:127.0.0.1:8001 YOUR_SSH_HOST
-```
+- `ENABLE_AUTHENTICATION`
+- `FERMILAB_CLIENT_ID`
+- `FERMILAB_CLIENT_SECRET`
+- `FERMILAB_REDIRECT_URI`
+- `FERMILAB_SESSION_SECRET`
+- `FERMILAB_SCOPE`
 
-Then open `http://127.0.0.1:8001/` on your workstation.
+An approved authentication reverse proxy may alternatively
+enforce authentication and authorization.
 
-Do not expose an authentication-disabled development instance on a public interface. Do not replace or restart the existing production service on port 8000.
+Verify that direct backend access cannot bypass the proxy.
 
-## Unified indexing
+## Feedback configuration
 
-DocDB and Indico indexing use separate scripts.
+- `WEB_FEEDBACK_ENABLED`
+- `WEB_FEEDBACK_DIR`
+- `WEB_TEMP_FEEDBACK_ENABLED`
+- `WEB_FEEDBACK_SHEETS_ENABLED`
+- `CREDENTIALS_PATH`
+- `SPREADSHEET_ID`
 
-From the `askdune_app` directory, inspect their options:
+Google Sheets synchronization requires authorized credentials
+and appropriate spreadsheet permissions.
 
-```bash
-python -m scripts.run_docdb_indexing --help
-python -m scripts.run_indico_indexing --help
-```
+## Model caches
 
-By default, the scripts use `INDEXING_DB_PATH`. An explicit `--index-path` overrides that destination.
+On quota-limited systems, configure model and package caches
+on storage with sufficient capacity.
 
-Both scripts can initialize the required ChromaDB collections in a separate indexing directory.
+Optional settings include `HF_HOME`, `TORCH_HOME`,
+`XDG_CACHE_HOME` and `UV_CACHE_DIR`.
 
-Read [scripts/README.md](scripts/README.md) for supported options, examples, and indexing safeguards.
+## Private development serving
 
-Indexing modifies the target database. Do not run indexing merely to verify the installation or documentation.
+Configure `.env` with:
+
+    export HOST=127.0.0.1
+    export PORT=8001
+    export ENABLE_AUTHENTICATION=false
+
+Then start the application:
+
+    source .env
+    python cli.py serve
+
+For remote access, establish an SSH tunnel:
+
+    ssh -N -L 8001:127.0.0.1:8001 YOUR_SSH_HOST
+
+## Validation
+
+    uv lock --check
+    uv pip check
+    python -m pytest tests/ -v
+
+After starting the development application:
+
+    curl -fsS http://127.0.0.1:8001/api/health
+    curl -fsS http://127.0.0.1:8001/api/stats
+
+Full-scale initialization may take several minutes.
+
+Test representative queries separately because readiness
+does not establish upstream LLM generation availability.
 
 ## Container deployment
 
-The Dockerfile starts the FastAPI application directly using Uvicorn:
-
-```bash
-python -m uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-Docker Compose configures `PROD_DB_PATH=/data/chroma` inside the container and mounts a host-provided unified index at that location.
-
-The host index directory is selected through `HOST_DB_PATH`. It must point to a validated unified index, not the existing legacy production database.
-
-The container configuration uses a read-only serving index mount. ChromaDB compatibility with this mount has not yet been runtime-tested.
-
-Docker and Podman are not available on the current development VM, so container builds and startup validation must be performed in a suitable isolated environment before deployment.
-
-## Validation and troubleshooting
-
-- **Missing `PROD_DB_PATH`:** Configure a valid unified serving index directory.
-- **Missing collections:** Verify that `DUNE_DOCDB_CHILDREN`, `DUNE_DOCDB_VERSION_MANIFEST`, and `DUNE_INDICO_CHILDREN` exist in the selected index.
-- **Embedding mismatch:** Use the embedding model that generated the stored vectors. The current unified indexing workflow uses `intfloat/e5-small-v2`.
-- **Incorrect indexing destination:** Verify `INDEXING_DB_PATH` or the explicit `--index-path`. The target must differ from `PROD_DB_PATH`.
-- **Authentication errors:** Check the SSO client ID, client secret, session secret, callback URI, and approved configuration.
-- **Model cache or disk quota errors:** Relocate model caches to a filesystem with sufficient available space.
-- **Empty search results:** Confirm that the selected unified index contains indexed documents and that metadata filters are not excluding expected results.
-- **LLM provider errors:** Verify the selected provider, model, API credentials, and network access.
-
-For syntax and formatting validation:
-
-```bash
-python -m py_compile config.py main.py
-git diff --check
-```
-
-These commands do not start the application or modify the database.
-
-Application startup, end-to-end retrieval, and container runtime behavior require separate development testing.
-
-## Production migration
-
-The unified retrieval code and the live production database are currently separate.
-
-Before migrating production, complete full-scale indexing, verify retrieval quality and source references, confirm application authentication, and test the deployment configuration.
-
-Production migration must be a deliberate operation with an appropriate rollback plan. Do not overwrite the legacy production index or restart the live service as part of release development.
+Container configuration is retained in the repository.
+Full-scale container deployment requires separate validation.

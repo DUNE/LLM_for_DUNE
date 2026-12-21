@@ -55,7 +55,13 @@ class FermilabAPIClient:
         
         # for VLLM
         try:
-            with requests.post(base_url, json=payload, stream=True) as resp:
+            with requests.post(
+                base_url,
+                json=payload,
+                stream=True,
+                timeout=(10, timeout),
+            ) as resp:
+                resp.raise_for_status()
                 for line in resp.iter_lines(decode_unicode=True):
                     if not line:
                         continue
@@ -112,34 +118,50 @@ class FermilabAPIClient:
         except requests.Timeout:
             #logger.error(f"Fermilab API request timed out {question}, {len(context.split())}")
             logger.error(f"Fermilab API request timed out; context length: {len(context.split())} words")
-            return (
+            yield (
                 f"[ERROR] Request to Fermilab API timed out "
                 f"after {timeout} seconds."
             )
         except requests.RequestException as e:
             logger.error(f"Fermilab API request failed: {e}")
-            return f"[ERROR] Failed to get response from Fermilab API: {e}"
+            yield "[ERROR] Failed to get response from Fermilab API."
         
         except Exception as e:
             logger.error(f"Unexpected error with Fermilab API: {e}")
-            return f"[ERROR] Unexpected error: {e}"
+            yield "[ERROR] Unexpected error from Fermilab API."
     
     def health_check(self) -> bool:
-        """Check if the Fermilab API is accessible"""
+        """Check whether the Fermilab API produces answer content."""
+        stream = None
+
         try:
-            test_response = self.chat_completion(
+            stream = self.chat_completion(
                 question="Hello",
                 context="This is a test",
-                timeout=10
+                timeout=10,
             )
 
-            first_chunk = next(test_response, None)
+            for chunk in stream:
+                if not chunk or not str(chunk).strip():
+                    continue
 
-            if first_chunk is None:
-                return False
+                if str(chunk).startswith("STATUS:"):
+                    continue
 
-            return not str(first_chunk).startswith("[ERROR]")
+                if str(chunk).startswith("[ERROR]"):
+                    return False
+
+                if str(chunk).startswith("SOURCES:"):
+                    continue
+
+                return True
+
+            return False
 
         except Exception as e:
             logger.error(f"Fermilab API health check failed: {e}")
-            return False        
+            return False
+
+        finally:
+            if stream is not None:
+                stream.close()

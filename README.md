@@ -1,38 +1,54 @@
 # AskDUNE
 
-AskDUNE is a retrieval-augmented generation (RAG) application for documentation associated with the Deep Underground Neutrino Experiment (DUNE).
+AskDUNE is a retrieval-augmented generation (RAG) application
+for the Deep Underground Neutrino Experiment (DUNE).
 
-## Repository Structure
+It provides natural-language access to scientific and technical
+documentation from DUNE DocDB and Indico, generating answers
+with references to relevant source documents.
 
-### AskDUNE Application (`askdune_app/`)
+## Features
 
-The main application includes:
+- Full-scale DocDB and Indico retrieval.
+- Parent-child document indexing.
+- Hybrid semantic and persistent BM25 keyword search.
+- Metadata-aware retrieval and direct metadata lookup.
+- Cross-encoder reranking.
+- Concurrent request handling.
+- Fermilab and Argonne LLM integration.
+- Fermilab-authenticated web access.
+- Markdown and mathematical equation rendering.
+- User feedback collection.
 
-- DocDB and Indico document ingestion and incremental indexing
-- Unified parent-child retrieval across DocDB and Indico
-- Embedding-based semantic search and cross-encoder reranking
-- Parent-context reconstruction for RAG-based question answering
-- Benchmarking and evaluation tools
-- Application deployment and operational documentation
+## Repository structure
 
-### BALSAM (`BALSAM/`)
-
-HPC job submission and workflow orchestration components.
-
-Both directories are maintained within this Git repository.
-
-## Release
-
-Development release branch: `release/askdune-v1.0.0`
-
-The v1.0.0 development release introduces unified parent-child retrieval and includes a frozen retrieval benchmark baseline.
-
-Initial functional tests have validated DocDB and Indico indexing, incremental indexing of unchanged records, and retrieval from an isolated test database.
-
-Production indexing and deployment require separate validation. The existing production service remains on the legacy retrieval system until a validated unified index is ready for migration.
+| Directory | Description |
+| --- | --- |
+| `askdune_app/` | Main application, retrieval, indexing and web interface |
+| `BALSAM/` | HPC job submission and workflow orchestration |
 
 ## Documentation
 
-- [Application README](askdune_app/README.md)
-- [Operations Guide](askdune_app/OPERATIONS.md)
-- [Indexing Scripts](askdune_app/scripts/README.md)
+- [Application overview](askdune_app/README.md)
+- [Installation](askdune_app/INSTALL.md)
+- [Operations](askdune_app/OPERATIONS.md)
+- [Retrieval architecture](askdune_app/src/retrieval/README.md)
+- [Indexing scripts](askdune_app/scripts/README.md)
+- [HPC workflows](BALSAM/README.md)
+
+## Development status
+
+The full-scale retrieval backend has undergone functional,
+retrieval-quality and concurrent-request validation in an
+isolated development environment.
+
+Production deployment and automated incremental indexing
+are separate operational activities.
+
+## Security
+
+Never commit credentials, private document contents,
+populated indexes, operational logs or private research data.
+
+Access to DUNE documentation and LLM services requires
+appropriate authorization.

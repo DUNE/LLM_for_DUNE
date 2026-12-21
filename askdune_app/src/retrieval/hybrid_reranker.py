@@ -1,6 +1,14 @@
 """Merge and rerank child-level retrieval candidates."""
 
+import threading
+from time import perf_counter
 from typing import Any
+
+
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+_RERANKER_LOCK = threading.Lock()
 
 
 def merge_child_candidates(
@@ -60,52 +68,68 @@ def rerank_child_candidates(
     if not candidates:
         return []
 
-    tokenizer = reranker.tokenizer
-    max_length = int(reranker.max_length)
+    submitted = perf_counter()
 
-    pairs = []
+    with _RERANKER_LOCK:
+        started = perf_counter()
 
-    for candidate in candidates:
-        text = str(candidate["cleaned_text"])
-
-        # Truncate the passage as the second sequence of a query/passage
-        # pair, preserving the query whenever it fits.
-        encoded = tokenizer(
-            query,
-            text,
-            truncation="only_second",
-            max_length=max_length,
-            return_tensors=None,
+        logger.info(
+            "AskDUNE reranker_lock wait_seconds=%.3f",
+            started - submitted,
         )
 
-        passage_ids = tokenizer(
-            text,
-            add_special_tokens=False,
-        )["input_ids"]
+        try:
+            tokenizer = reranker.tokenizer
+            max_length = int(reranker.max_length)
 
-        # Recover the passage portion without assuming a particular
-        # tokenizer's special-token positions.
-        query_ids = tokenizer(
-            query,
-            add_special_tokens=False,
-        )["input_ids"]
+            pairs = []
 
-        special_tokens = tokenizer.num_special_tokens_to_add(pair=True)
-        passage_budget = max_length - len(query_ids) - special_tokens
+            for candidate in candidates:
+                text = str(candidate["cleaned_text"])
 
-        if passage_budget <= 0:
-            raise ValueError(
-                "Query exceeds the cross-encoder input capacity"
+                # Truncate the passage as the second sequence of a query/passage
+                # pair, preserving the query whenever it fits.
+                encoded = tokenizer(
+                    query,
+                    text,
+                    truncation="only_second",
+                    max_length=max_length,
+                    return_tensors=None,
+                )
+
+                passage_ids = tokenizer(
+                    text,
+                    add_special_tokens=False,
+                )["input_ids"]
+
+                # Recover the passage portion without assuming a particular
+                # tokenizer's special-token positions.
+                query_ids = tokenizer(
+                    query,
+                    add_special_tokens=False,
+                )["input_ids"]
+
+                special_tokens = tokenizer.num_special_tokens_to_add(pair=True)
+                passage_budget = max_length - len(query_ids) - special_tokens
+
+                if passage_budget <= 0:
+                    raise ValueError(
+                        "Query exceeds the cross-encoder input capacity"
+                    )
+
+                truncated_text = tokenizer.decode(
+                    passage_ids[:passage_budget],
+                    skip_special_tokens=True,
+                )
+
+                pairs.append((query, truncated_text))
+
+            scores = reranker.predict(pairs, batch_size=batch_size)
+        finally:
+            logger.info(
+                "AskDUNE reranker_lock execution_seconds=%.3f",
+                perf_counter() - started,
             )
-
-        truncated_text = tokenizer.decode(
-            passage_ids[:passage_budget],
-            skip_special_tokens=True,
-        )
-
-        pairs.append((query, truncated_text))
-
-    scores = reranker.predict(pairs, batch_size=batch_size)
 
     ranked = [
         {
